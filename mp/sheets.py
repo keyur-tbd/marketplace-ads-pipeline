@@ -48,6 +48,7 @@ the Drive sync):
                    (was the manual cogs_pipeline/load_pnl_salary.py; a month is replaced whole)
   plant_costs      "Department Targets", tab "Plant Costs FY 27", Actual (finance): the month's
                    plant cost -> mfg_expense_month (was the manual cogs_pipeline/load_mfg_expense.py)
+  plant_cost_heads the same tab, row by row: estimate per cost head -> plant_cost_sheet (Birbal 452, /plant-costs)
 
 Incremental, in two layers:
 
@@ -1277,6 +1278,16 @@ PLANT_MONTHS = {"april": 4, "may": 5, "june": 6, "july": 7, "aug": 8, "sept": 9,
 PLANT_ROW_TOTAL, PLANT_ROW_PER_UNIT, PLANT_ROW_UNITS = 2, 3, 4
 
 
+def _plant_month(h) -> Optional[dt.date]:
+    """April'26 -> 2026-04-01, Jan'27 -> 2027-01-01. The year comes from the tab's FY, not the header's two digits."""
+    mm = re.match(r"([A-Za-z]+)'(\d{2})", str(h).strip())
+    mon = PLANT_MONTHS.get(mm.group(1).lower()) if mm else None
+    if not mon:
+        return None
+    fy = 2000 + int(re.search(r"(\d{2})\s*$", PLANT_TAB).group(1))
+    return dt.date(fy if mon <= 3 else fy - 1, mon, 1)
+
+
 def load_plant_costs(sheets, cur, write: bool) -> Tuple[int, int, int, str]:
     grid = _grid(sheets, PLANT_SHEET, PLANT_TAB, cols="BZ", rows=30, fit=True)
     if len(grid) <= PLANT_ROW_UNITS or _label(_cell(grid[PLANT_ROW_UNITS], 0)) != "comm units":
@@ -1285,11 +1296,9 @@ def load_plant_costs(sheets, cur, write: bool) -> Tuple[int, int, int, str]:
     header, sub = grid[0], grid[1]
     rows = []
     for i, h in enumerate(header):
-        mm = re.match(r"([A-Za-z]+)'(\d{2})", str(h).strip())
-        mon = PLANT_MONTHS.get(mm.group(1).lower()) if mm else None
-        if not mon:
+        month = _plant_month(h)
+        if not month:
             continue
-        year = 2000 + int(mm.group(2)) + (1 if mon <= 3 else 0)
         j = next((k for k in (i, i + 1) if "actual" in str(_cell(sub, k) or "").lower()), None)
         if j is None:
             continue
@@ -1297,7 +1306,7 @@ def load_plant_costs(sheets, cur, write: bool) -> Tuple[int, int, int, str]:
         if not actual:
             continue                          # nothing booked for the month yet
         est = j - 1 if j > i else j + 1
-        rows.append((dt.date(year, mon, 1), round(actual, 2), _num(_cell(grid[PLANT_ROW_TOTAL], est)),
+        rows.append((month, round(actual, 2), _num(_cell(grid[PLANT_ROW_TOTAL], est)),
                      _num(_cell(grid[PLANT_ROW_UNITS], j)), _num(_cell(grid[PLANT_ROW_PER_UNIT], j)), PLANT_TAB))
     rows.sort()
     detail = ", ".join(f"{r[0]:%b %y} {r[1]:,.0f}" for r in rows) or "no month with an actual"
@@ -1306,6 +1315,54 @@ def load_plant_costs(sheets, cur, write: bool) -> Tuple[int, int, int, str]:
     ins, upd = merge(cur, "mfg_expense_month",
                      ["month", "actual_finance", "estimate", "sheet_comm_units", "sheet_per_unit", "source_tab"],
                      ["month"], rows, touch="loaded_at")
+    return len(rows), ins, upd, detail
+
+
+# the tab's row labels (lower case, single spaces) -> Birbal's head_key (public.ref_plant_cost_head, Birbal 452)
+PLANT_HEADS = {
+    "comm units": "comm_units", "provision for le & gratuity": "le_gratuity", "salaries - direct roll (ctc)": "salary_direct",
+    "salaries - labour - yash": "labour_yash", "salaries labour - prisha": "labour_prisha", "electricity": "electricity",
+    "gas": "gas", "maintenance + spare parts": "maintenance", "ancillary": "ancillary", "testing": "testing",
+    "housekeeping": "housekeeping", "staff transportation": "staff_transport", "rent": "rent", "carton": "carton",
+    "freight": "freight", "dough wt in kgs": "dough_kg",
+}
+
+
+def load_plant_cost_heads(sheets, cur, write: bool) -> Tuple[int, int, int, str]:
+    """Month x head from the Plant Costs tab: Estimate, and finance's Actual kept beside it for checking. A source of its
+    own, so a relabelled row fails here and never stops the MIS manufacturing expense above. A cleared cell loads as
+    NULL; a month is written once any of its estimates is filled."""
+    grid = _grid(sheets, PLANT_SHEET, PLANT_TAB, cols="BZ", rows=30, fit=True)
+    found, unknown = {}, []
+    for r in range(PLANT_ROW_UNITS, len(grid)):
+        label = " ".join(str(_cell(grid[r], 0) or "").split()).lower()
+        if label.startswith("conversion per kg"):
+            break
+        if label in PLANT_HEADS:
+            found[PLANT_HEADS[label]] = r
+        elif label:
+            unknown.append(label)
+    missing = sorted(set(PLANT_HEADS.values()) - set(found))
+    if unknown or missing:
+        raise ValueError(f"tab {PLANT_TAB!r}: rows not recognised {unknown}, heads not found {missing}; add the row to "
+                         f"PLANT_HEADS and to Birbal's ref_plant_cost_head / ref_plant_cost_rule")
+    rows, months = [], []
+    for i, h in enumerate(grid[0]):
+        month = _plant_month(h)
+        if not month:
+            continue
+        sub = [str(_cell(grid[1], k) or "").strip().lower() for k in (i, i + 1)]
+        if sub[0] != "estimate" or not sub[1].startswith("actual"):
+            raise ValueError(f"tab {PLANT_TAB!r}: {h} is not an Estimate / Actual pair ({sub})")
+        vals = [(month, key, _num(_cell(grid[r], i)), _num(_cell(grid[r], i + 1)), PLANT_TAB) for key, r in found.items()]
+        if any(v[2] for v in vals):
+            rows += vals
+            months.append(month)
+    detail = f"{len(months)} months, {min(months):%b %y} to {max(months):%b %y}" if months else "no month with an estimate"
+    if not write or not rows:
+        return len(rows), 0, 0, detail
+    ins, upd = merge(cur, "plant_cost_sheet", ["month", "head_key", "estimate", "finance_actual", "source_tab"],
+                     ["month", "head_key"], rows, touch="loaded_at")
     return len(rows), ins, upd, detail
 
 
@@ -1404,6 +1461,7 @@ SOURCES = [
     SheetSource("mis_lines", MIS_SHEET, load_mis_lines),
     SheetSource("mis_direct_salary", MIS_SHEET, load_mis_direct_salary),
     SheetSource("plant_costs", PLANT_SHEET, load_plant_costs),
+    SheetSource("plant_cost_heads", PLANT_SHEET, load_plant_cost_heads),
 ]
 
 
