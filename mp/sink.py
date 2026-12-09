@@ -89,6 +89,9 @@ def mask(secret: Optional[str]) -> str:
 #: every run and must never participate.
 HASH_EXCLUDE = frozenset({
     "processed_at", "source_file", "drive_file_id", "source_path", "row_hash",
+    # mp_sales' platform value arrived after ~10.8M rows were loaded without it:
+    # outside the identity, a re-read updates those rows instead of duplicating them.
+    "platform_gmv",
 })
 
 

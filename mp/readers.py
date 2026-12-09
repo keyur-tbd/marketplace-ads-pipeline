@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pandas as pd
 
-from .sources import FILENAME, PLATFORM_ALIASES, SALES_COLUMNS, ComposeDate, Source
+from .sources import FILENAME, PLATFORM_ALIASES, SALES_COLUMNS, VALUE_COLUMN, ComposeDate, Source
 
 logger = logging.getLogger("mp.readers")
 
@@ -341,6 +341,9 @@ def project_row(row: Dict[str, Any], source: Source, meta: dict,
             out[target] = compose_date(row, rule)
         else:
             out[target] = row.get(rule)
+    # The platform's own value: the first candidate column the file has. Not part
+    # of the row's identity (sink.HASH_EXCLUDE).
+    out[VALUE_COLUMN] = next((row.get(c) for c in source.value if c in row), None)
     out["source_file"] = meta["name"]
     out["drive_file_id"] = meta["id"]
     return out

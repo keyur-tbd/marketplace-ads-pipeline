@@ -176,7 +176,8 @@ class Source:
                  note: str = "",
                  select: Optional[Dict[str, object]] = None,
                  only: Sequence[str] = (),
-                 root: str = ROOT_FOLDER_ID):
+                 root: str = ROOT_FOLDER_ID,
+                 value: Sequence[str] = ()):
         self.key = key
         self.order = order
         self.table = table
@@ -196,6 +197,10 @@ class Source:
         #: share a folder that mixes two report shapes (Vendor Central dailies
         #: alongside its 'Power BI Upload' monthlies).
         self.only = list(only)
+        #: Projection mode only: normalized columns holding the platform's own
+        #: value of the row (its GMV), first one present wins. Optional, NOT an
+        #: anchor: a file without any of them still loads, with platform_gmv null.
+        self.value = list(value)
 
     @property
     def projected(self) -> bool:
@@ -222,6 +227,7 @@ class Source:
         out = {"platform": "text"}
         for target in SALES_COLUMNS:
             out[target] = SALES_TYPES.get(target, "text")
+        out[VALUE_COLUMN] = "numeric"
         out["source_file"] = "text"
         out["drive_file_id"] = "text"
         return out
@@ -253,6 +259,12 @@ class ComposeDate:
 SALES_COLUMNS = ["sku_code", "sku_name", "sale_date", "qty", "sub_city"]
 #: Types of those columns. Everything not listed is text.
 SALES_TYPES = {"sale_date": "date", "qty": "numeric"}
+#: The platform's own value of a sales row, as its export reports it (2026-12-09).
+#: MRP-based GMV for Blinkit, Instamart, Zepto, First Club and Big Basket; selling
+#: price (net sales / shipped revenue) for Amazon; Flipkart exports none. Kept OUT
+#: of row_hash (sink.HASH_EXCLUDE) so rows loaded before the column existed keep
+#: their identity and a re-read fills the value in place instead of duplicating.
+VALUE_COLUMN = "platform_gmv"
 
 
 # --------------------------------------------------------------------------- #
@@ -491,12 +503,14 @@ _SALES_SOURCES: List[Source] = [
            "Amazon PI", "PI grocery sales - bakery",
            {"sku_code": "asin", "sku_name": "itemname",
             "sale_date": ComposeDate("orderday", "ordermonth", "orderyear"),
-            "qty": "netunits", "sub_city": "city"}),
+            "qty": "netunits", "sub_city": "city"},
+           value=["netsales"]),
     _sales("sales_amazon_pi_snacks", "5.1", "Amazon PI/Grocery - Snacks Food",
            "Amazon PI", "PI grocery sales - snacks",
            {"sku_code": "asin", "sku_name": "itemname",
             "sale_date": ComposeDate("orderday", "ordermonth", "orderyear"),
-            "qty": "netunits", "sub_city": "city"}),
+            "qty": "netunits", "sub_city": "city"},
+           value=["netsales"]),
 
     # -- Amazon Vendor Central: daily workbooks with a metadata row above the
     #    header. The header anchors on 'asin', so that row is skipped. The spec
@@ -506,7 +520,8 @@ _SALES_SOURCES: List[Source] = [
            "Amazon Vendor Central", "Vendor Central shipped units",
            {"sku_code": "asin", "sku_name": "product_title",
             "sale_date": FILENAME, "qty": "shipped_units"},
-           exclude=["Power BI Upload"]),
+           exclude=["Power BI Upload"],
+           value=["shipped_revenue"]),
     # The 'Power BI Upload' monthly files are a different report (ordered
     # units by city). Not in the spec; mapped by analogy so the 2025 history
     # before the daily exports is not lost. CONFIRM this mapping.
@@ -517,33 +532,39 @@ _SALES_SOURCES: List[Source] = [
             "sale_date": "order_day", "qty": "finla_qty", "sub_city": "city"},
            only=["Power BI Upload"],
            note="Inferred mapping - not in the spec workbook. 'ordered_units' "
-                "is empty in these files; 'finla_qty' is the populated one."),
+                "is empty in these files; 'finla_qty' is the populated one.",
+           value=["ops"]),
 
     # -- Big Basket: three daily report shapes, plus monthly Power BI rollups.
     _sales("sales_bb_daily", "5.3", "Big Basket/BB Daily Sales",
            "BB Daily", "BB daily sales",
            {"sku_code": "source_product_id", "sku_name": "sku_name",
-            "sale_date": FILENAME, "qty": "quantity", "sub_city": "city_name"}),
+            "sale_date": FILENAME, "qty": "quantity", "sub_city": "city_name"},
+           value=["total_mrp"]),
     _sales("sales_bb_gamma", "5.3", "Big Basket/BB Gamma Sales",
            "BB Gamma Sales", "BB gamma sales",
            {"sku_code": "source_sku_id", "sku_name": "sku_description",
             "sale_date": FILENAME, "qty": "total_quantity",
-            "sub_city": "source_city_name"}),
+            "sub_city": "source_city_name"},
+           value=["total_mrp"]),
     _sales("sales_bb_instant", "5.3", "Big Basket/BB Instant Sales",
            "BB Instant Sales", "BB instant sales",
            {"sku_code": "source_sku_id", "sku_name": "sku_description",
-            "sale_date": FILENAME, "qty": "quantity", "sub_city": "location_city"}),
+            "sale_date": FILENAME, "qty": "quantity", "sub_city": "location_city"},
+           value=["sales"]),
     _sales("sales_bb_powerbi", "5.3", "Big Basket/BB Last Year Sales",
            "BB Daily", "BB monthly (Power BI upload), Apr-Sep 25",
            {"sku_code": "sku", "sku_name": "product_name", "sale_date": "date",
             "qty": "quantity", "sub_city": "sub_city"},
            note="Inferred mapping - not in the spec workbook. Back-history for "
-                "the months before the daily exports begin."),
+                "the months before the daily exports begin.",
+           value=["gmv"]),
 
     # -- Blinkit
     _sales("sales_blinkit", "5.4", "Blinkit", "Blinkit", "Blinkit daily sales",
            {"sku_code": "item_id", "sku_name": "item_name", "sale_date": "date",
-            "qty": "qty_sold", "sub_city": "city_name"}),
+            "qty": "qty_sold", "sub_city": "city_name"},
+           value=["mrp"]),
 
     # -- Flipkart: dailies (no date column) plus monthly Power BI rollups.
     _sales("sales_flipkart_daily", "5.5", "Flipkart/Flipkart Daily Sales",
@@ -562,18 +583,21 @@ _SALES_SOURCES: List[Source] = [
     _sales("sales_instamart", "5.6", "Scootsy", "Instamart", "Instamart daily sales",
            {"sku_code": "item_code", "sku_name": "product_name",
             "sale_date": "ordered_date", "qty": "units_sold", "sub_city": "city"},
-           note="Scootsy is Instamart. The folder keeps the old name."),
+           note="Scootsy is Instamart. The folder keeps the old name.",
+           value=["gmv"]),
 
     # -- Zepto
     _sales("sales_zepto", "5.7", "Zepto", "Zepto", "Zepto daily sales",
            {"sku_code": "sku_number", "sku_name": "sku_name", "sale_date": "date",
-            "qty": "sales_qty_units", "sub_city": "city"}),
+            "qty": "sales_qty_units", "sub_city": "city"},
+           value=["gross_merchandise_value", "gmv"]),
 
     # -- First Club
     _sales("sales_firstclub", "5.8", "First Club", "First Club",
            "First Club daily sales",
            {"sku_code": "sku_code", "sku_name": "product_name",
-            "sale_date": "sale_date", "qty": "sum_of_units_sold", "sub_city": "city"}),
+            "sale_date": "sale_date", "qty": "sum_of_units_sold", "sub_city": "city"},
+           value=["sum_of_gmv", "gmv"]),
 ]
 
 SOURCES: Dict[str, Source] = {
