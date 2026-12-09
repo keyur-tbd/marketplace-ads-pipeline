@@ -20,11 +20,15 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from dotenv import load_dotenv
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# A file trashed in Drive since it was loaded 404s on every attempt: do not spend ~2.5 min on retries.
+os.environ.setdefault("MP_DOWNLOAD_ATTEMPTS", "2")
 load_dotenv(os.path.join(HERE, ".env"))
 sys.path.insert(0, HERE)
 
@@ -77,6 +81,7 @@ def main() -> int:
     ap.add_argument("--limit", type=int, help="at most N files this run")
     ap.add_argument("--batch-rows", type=int, default=400000)
     ap.add_argument("--max-gib", type=float, default=63.0)
+    ap.add_argument("--workers", type=int, default=6)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
@@ -106,30 +111,44 @@ def main() -> int:
         files = files[:args.limit]
     log.info("%d files to read (%d already done)", len(files), len(done))
 
-    svc = drive.build_service()
-    pending, finished, total_updated = [], [], 0
-    for n, (key, fid, name, _) in enumerate(files, 1):
+    # Downloads and parsing run on a few threads (each with its own Drive client: the
+    # API client is not thread-safe); the database writes stay on this one.
+    local = threading.local()
+
+    def fetch(item):
+        key, fid, name, _ = item
         src = SOURCES[key]
+        if not hasattr(local, "svc"):
+            local.svc = drive.build_service()
         try:
-            path = drive.download(svc, {"id": fid, "name": name, "size": 0})
+            path = drive.download(local.svc, {"id": fid, "name": name, "size": 0})
         except Exception as exc:  # noqa: BLE001 - trashed or gone: nothing to fill
-            log.warning("[%s] %s: download failed (%s), skipped", key, name, exc)
-            finished.append(fid)
-            continue
+            log.warning("[%s] %s: download failed (%s), skipped", key, name, str(exc)[:120])
+            return fid, [], True
         try:
-            occ, kept = {}, 0
+            occ, out = {}, []
             for batch in read_file(path, src, {"id": fid, "name": name, "path": name}):
                 rows, _ = build_rows(batch, src.fixed_types(), occ, raw=False)
-                for r in rows:
-                    if r.get("platform_gmv") is not None:
-                        pending.append((r["row_hash"], r["platform_gmv"]))
-                        kept += 1
+                out += [(r["row_hash"], r["platform_gmv"]) for r in rows if r.get("platform_gmv") is not None]
+            return fid, out, True
         except Exception as exc:  # noqa: BLE001
-            log.warning("[%s] %s: read failed (%s), left for a re-run", key, name, exc)
-            continue
+            log.warning("[%s] %s: read failed (%s), left for a re-run", key, name, str(exc)[:120])
+            return fid, [], False
         finally:
             drive.discard(path)
-        finished.append(fid)
+
+    pending, finished, total_updated = [], [], 0
+    def results(pool):
+        # in chunks, so the threads never run far ahead of the writes (memory stays bounded)
+        step = args.workers * 8
+        for i in range(0, len(files), step):
+            yield from pool.map(fetch, files[i:i + step])
+
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+      for n, (fid, values, ok) in enumerate(results(pool), 1):
+        pending += values
+        if ok:
+            finished.append(fid)
         if n % 50 == 0:
             log.info("%d/%d files read", n, len(files))
         if len(pending) >= args.batch_rows:
