@@ -1324,7 +1324,7 @@ PLANT_HEADS = {
     "salaries - labour - yash": "labour_yash", "salaries labour - prisha": "labour_prisha", "electricity": "electricity",
     "gas": "gas", "maintenance + spare parts": "maintenance", "ancillary": "ancillary", "testing": "testing",
     "housekeeping": "housekeeping", "staff transportation": "staff_transport", "rent": "rent", "carton": "carton",
-    "freight": "freight", "dough wt in kgs": "dough_kg",
+    "freight": "freight", "net wt in kgs": "dough_kg",    # the row read "Dough Wt in Kgs" until 2026-12-07
 }
 
 
