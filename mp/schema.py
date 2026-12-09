@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import drive, readers
 from .sources import (ID_COLUMNS, SALES_COLUMNS, SALES_TABLE, SALES_TYPES,
-                      Source, ordered_sources)
+                      VALUE_COLUMN, Source, ordered_sources)
 
 logger = logging.getLogger("mp.schema")
 
@@ -330,6 +330,11 @@ create table if not exists public.{SALES_TABLE} (
 alter table public.{SALES_TABLE}
     add column if not exists source_file_lower text
     generated always as (lower(source_file)) stored;
+
+-- The platform's own value of the row (2026-12-09), outside row_hash. Null where
+-- the export carries none (Flipkart) or the file predates the column's load.
+alter table public.{SALES_TABLE}
+    add column if not exists {VALUE_COLUMN} numeric;
 
 create index if not exists {SALES_TABLE}_source_file_lower_idx
     on public.{SALES_TABLE} (source_file_lower);
