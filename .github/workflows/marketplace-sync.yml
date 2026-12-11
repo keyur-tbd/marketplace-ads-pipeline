@@ -157,7 +157,7 @@ jobs:
           GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
           GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
           GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
-          UNMAPPED_MAIL_TO: birbal@thebakersdozen.in
+          UNMAPPED_MAIL_TO: hitesh@thebakersdozen.in,harshil@thebakersdozen.in,birbal@thebakersdozen.in
         run: python -m mp.unmapped_report --send --weekly
 
       - name: Report table sizes
