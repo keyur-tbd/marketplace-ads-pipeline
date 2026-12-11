@@ -6,18 +6,23 @@ counts its units under '(unmapped)' with no MRP billing, and the gap grows unnot
 (the Christmas range sat unmapped for three weeks: Rs 9.9 L of Blinkit's November).
 
 This lists every unmapped code sold in the last WINDOW_DAYS days, biggest first, with a
-suggested ERP item and the SQL to map it. The suggestion is a guess from names: the
-candidates are the items invoiced in the last 120 days, scored against the item's name
-and the names other platforms' already-mapped listings of it carry. Check it before
-running the insert.
+suggested ERP item, and attaches an Excel to map them with (2026-12-11): sheet "Map these",
+one row per code, its "ERP item" column a dropdown of our open FG/TG items with the likely
+suggestions already picked. The team checks it, picks the rest and uploads it on Birbal's
+Secondary Sales board ("Upload product mapping", Birbal migration 509), which saves the
+mapping and rebuilds the board from each code's first sale. The suggestion is a guess from
+names: the candidates are the items invoiced in the last 120 days, scored against the item's
+name and the names other platforms' already-mapped listings of it carry.
 
     python -m mp.unmapped_report            # print it
+    python -m mp.unmapped_report --xlsx x.xlsx   # print it and write the Excel
     python -m mp.unmapped_report --send     # mail it (UNMAPPED_MAIL_TO, comma separated)
     python -m mp.unmapped_report --send --weekly   # mail only on Mondays (IST); the 15:00 sync runs this daily
 """
 from __future__ import annotations
 
 import argparse
+import io
 import logging
 import os
 import re
@@ -35,6 +40,11 @@ logger = logging.getLogger(__name__)
 
 WINDOW_DAYS = 60
 IST = timezone(timedelta(hours=5, minutes=30))
+BIRBAL_SALES_URL = "https://birbal-five.vercel.app/sales"
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+SHEET = "Map these"   # Birbal's js/sku-map-upload.js finds the sheet and its columns by these names
+COLUMNS = ["Platform", "Platform code", "Product name on the platform", "Units", "Platform GMV (Rs)",
+           "First sold", "Last sold", "Birbal's suggestion", "How sure", "ERP item"]
 
 #: Words every listing carries, or that say nothing about which product it is.
 STOP = {
@@ -123,7 +133,73 @@ def gather(cur) -> Tuple[List[tuple], Dict[str, Tuple[str, float]], Dict[str, Se
     listing_words: Dict[str, Set[str]] = defaultdict(set)
     for item, sku_name in cur.fetchall():
         listing_words[item] |= tokens(sku_name)
-    return unmapped, names, listing_words
+    # the Excel's dropdown: every open finished / traded good in the ERP (Birbal accepts no other)
+    cur.execute("""
+        select "No", coalesce(nullif(btrim("Description"), ''), "No") from public.bc_item_card
+         where "No" ~ '^(FG|TG)/' and not coalesce("Blocked", false)
+         order by 1""")
+    items = [(no, name) for no, name in cur.fetchall()]
+    return unmapped, names, listing_words, items
+
+
+def item_label(no: str, name: str) -> str:
+    """What the dropdown shows and the cell holds; Birbal reads the code before the dot."""
+    return f"{no} · {name}"[:250]
+
+
+def workbook(rows: List[dict], items: List[Tuple[str, str]], today) -> bytes:
+    """The Excel to map with: 'Map these' (ERP item = dropdown) and a hidden 'Items' list."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = SHEET
+    ws["A1"] = f"Sell-out products with no ERP item, {today:%d %b %Y}"
+    ws["A1"].font = Font(bold=True, size=13)
+    ws["A2"] = ("Pick the ERP item for each code in the last column (the likely ones are already picked: check them). "
+                "Leave it blank to skip a code. Save, then upload this file on Birbal's Secondary Sales board: "
+                "Upload product mapping.")
+    ws["A2"].alignment = Alignment(wrap_text=True, vertical="top")
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(COLUMNS))
+    ws.row_dimensions[2].height = 32
+    head = 4
+    for i, name in enumerate(COLUMNS, 1):
+        c = ws.cell(row=head, column=i, value=name)
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1F3A5F")
+    pick_fill = PatternFill("solid", fgColor="FFF4CC")
+    for n, r in enumerate(rows, head + 1):
+        values = [r["platform"], r["code"], r["name"], r["units"], r["gmv"], r["first"], r["last"],
+                  r["suggestion"], r["how_sure"], r["pick"]]
+        for i, v in enumerate(values, 1):
+            ws.cell(row=n, column=i, value=v)
+        ws.cell(row=n, column=4).number_format = "#,##0"
+        ws.cell(row=n, column=5).number_format = "#,##0"
+        ws.cell(row=n, column=6).number_format = "dd-mmm-yy"
+        ws.cell(row=n, column=7).number_format = "dd-mmm-yy"
+        ws.cell(row=n, column=10).fill = pick_fill
+    for i, w in enumerate([18, 22, 60, 10, 16, 11, 11, 44, 12, 48], 1):
+        ws.column_dimensions[ws.cell(row=head, column=i).column_letter].width = w
+    ws.freeze_panes = ws.cell(row=head + 1, column=4)
+
+    lst = wb.create_sheet("Items")
+    lst["A1"] = "ERP item (open FG / TG items in the ERP)"
+    for n, (no, name) in enumerate(items, 2):
+        lst.cell(row=n, column=1, value=item_label(no, name))
+    lst.column_dimensions["A"].width = 60
+    lst.sheet_state = "hidden"
+
+    if rows and items:
+        dv = DataValidation(type="list", formula1=f"=Items!$A$2:$A${len(items) + 1}", allow_blank=True,
+                            showErrorMessage=True, errorTitle="Not an ERP item",
+                            error="Pick an item from the list, or leave the cell blank to skip this code.")
+        ws.add_data_validation(dv)
+        dv.add(f"J{head + 1}:J{head + len(rows)}")
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 def suggest(sku_name: str, names: Dict[str, Tuple[str, float]], listing_words: Dict[str, Set[str]]) -> Tuple[str, float]:
@@ -136,55 +212,55 @@ def suggest(sku_name: str, names: Dict[str, Tuple[str, float]], listing_words: D
     return best, best_key[0]
 
 
-def build() -> Tuple[str, str, int]:
+def build() -> Tuple[str, str, int, bytes]:
     today = datetime.now(IST).date()
     conn = dbadmin.connect(timeout=300)
     try:
         cur = conn.cursor()
         cur.execute("set statement_timeout = '240s'")
-        unmapped, names, listing_words = gather(cur)
+        unmapped, names, listing_words, items = gather(cur)
         suggest_pool(names, listing_words)
     finally:
         conn.close()
 
     lines = [f"Sell-out products with no ERP item, sold in the last {WINDOW_DAYS} days ({today:%d %b %Y}); units are those days' sales", ""]
     if not unmapped:
-        return f"Birbal unmapped products {today:%d %b}: none", "\n".join(lines + ["Every product sold is mapped."]), 0
+        return f"Birbal unmapped products {today:%d %b}: none", "\n".join(lines + ["Every product sold is mapped."]), 0, b""
 
     units = sum(float(r[3] or 0) for r in unmapped)
     gmv = sum(float(r[4] or 0) for r in unmapped)
+    open_items = {no: name for no, name in items}
     lines += [
         f"{len(unmapped)} platform product code(s), {units:,.0f} units"
         + (f", Rs {gmv / 1e5:,.2f} L at the platforms' own GMV" if gmv else "")
         + ", count on the Secondary Sales board as '(unmapped)' with no MRP billing.",
-        "Each suggestion is a guess from the names (items invoiced in the last 120 days). Check it, then run the SQL below.",
+        "",
+        "To map them: open the attached Excel, check or pick the ERP item in the last column (a dropdown;",
+        "the likely ones are already picked, blank ones are skipped), save it, and upload it on Birbal:",
+        f"    {BIRBAL_SALES_URL}  ->  Upload product mapping",
+        "Birbal saves the mapping and rebuilds the board from each code's first sale within about two hours.",
         "",
     ]
-    inserts, earliest = [], None
+    sheet_rows = []
     for platform, code, sku_name, qty, pgmv, first, last in unmapped:
         item, conf = suggest(sku_name or "", names, listing_words)
         tag = "likely" if conf >= 0.5 else ("possible" if conf >= 0.25 else "no good match")
+        suggested = item if item and conf >= 0.25 else ""
+        label = item_label(suggested, open_items[suggested]) if suggested in open_items else ""
         lines.append(f"- {platform} {code}: {sku_name or '(no name)'}")
         lines.append(f"    {float(qty):,.0f} units"
                      + (f", platform GMV Rs {float(pgmv):,.0f}" if pgmv else "")
                      + f", sold {first:%d %b} to {last:%d %b}"
-                     + (f"; suggested {item} {names[item][0]} ({tag})" if item and conf >= 0.25 else "; no suggestion"))
-        if item and conf >= 0.25:
-            inserts.append(f"  ('{platform}', '{code}', '{item}', 'manual: ratified {today:%Y-%m-%d}'),  -- {(sku_name or '')[:60]}")
-            earliest = first if earliest is None or first < earliest else earliest
-    if inserts:
-        inserts[-1] = inserts[-1].replace("),  --", ")   --", 1)
-        lines += [
-            "",
-            "SQL for the suggestions (delete any line that is wrong; as a Birbal migration, or run as the admin login):",
-            "",
-            "insert into warehouse.platform_sku_map (platform, platform_sku_code, erp_item_no, source) values",
-            *inserts,
-            "on conflict (platform, platform_sku_code) do nothing;",
-            f"select app.refresh_sales_facts(date '{earliest:%Y-%m-%d}');   -- the board changes only after this",
-        ]
+                     + (f"; suggested {item} {names[item][0]} ({tag})" if suggested else "; no suggestion"))
+        sheet_rows.append({
+            "platform": platform, "code": code, "name": sku_name or "", "units": float(qty or 0),
+            "gmv": float(pgmv) if pgmv is not None else None, "first": first, "last": last,
+            "suggestion": (f"{item} {names[item][0]}" if suggested else ""), "how_sure": tag,
+            "pick": label if tag == "likely" else "",
+        })
+    xlsx = workbook(sheet_rows, items, today)
     subject = f"Birbal unmapped products {today:%d %b}: {len(unmapped)} code(s), {units:,.0f} units"
-    return subject, "\n".join(lines + ["", "-- Birbal (weekly, after the Monday 3 PM marketplace sync)"]), len(unmapped)
+    return subject, "\n".join(lines + ["", "-- Birbal (weekly, after the Monday 3 PM marketplace sync)"]), len(unmapped), xlsx
 
 
 def main() -> int:
@@ -192,10 +268,15 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--send", action="store_true")
     ap.add_argument("--weekly", action="store_true", help="send only on Mondays (IST)")
+    ap.add_argument("--xlsx", help="also write the Excel here (to look at it)")
     args = ap.parse_args()
-    subject, body, n = build()
+    subject, body, n, xlsx = build()
     print(subject)
     print(body)
+    if args.xlsx and xlsx:
+        with open(args.xlsx, "wb") as fh:
+            fh.write(xlsx)
+        print("Excel written to " + args.xlsx)
     if not args.send:
         return 0
     if args.weekly and datetime.now(IST).weekday() != 0:
@@ -205,7 +286,7 @@ def main() -> int:
         print("nothing unmapped: not mailed")
         return 0
     to = [x.strip() for x in os.environ.get("UNMAPPED_MAIL_TO", "").split(",") if x.strip()]
-    ok = send_mail(subject, body, to)
+    ok = send_mail(subject, body, to, [(f"Unmapped products {datetime.now(IST):%d %b %Y}.xlsx", xlsx, XLSX_MIME)])
     print("mailed to " + ", ".join(to) if ok else "NOT mailed (no recipients or no Gmail credentials)")
     return 0
 
