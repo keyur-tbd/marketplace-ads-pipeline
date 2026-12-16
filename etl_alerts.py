@@ -138,9 +138,11 @@ def _access_token() -> str | None:
     return r.json().get("access_token")
 
 
-def send_mail(subject: str, body: str, recipients: list[str]) -> bool:
+def send_mail(subject: str, body: str, recipients: list[str],
+              attachments: list[tuple[str, bytes, str]] | None = None) -> bool:
     """Returns True if Gmail accepted the message. Never raises: a failed
-    alert must not take down an otherwise working pipeline."""
+    alert must not take down an otherwise working pipeline.
+    attachments: (file name, bytes, MIME type "maintype/subtype") each."""
     sender = os.environ.get("GMAIL_SENDER", "birbal@thebakersdozen.in")
     if not recipients:
         return False
@@ -154,6 +156,9 @@ def send_mail(subject: str, body: str, recipients: list[str]) -> bool:
         msg["From"] = sender
         msg["Subject"] = subject
         msg.set_content(body)
+        for name, data, mime in attachments or ():
+            maintype, _, subtype = mime.partition("/")
+            msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
         raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
         r = requests.post(SEND_URL, timeout=30,
                           headers={"Authorization": "Bearer " + token},
