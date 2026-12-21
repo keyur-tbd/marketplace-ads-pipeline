@@ -139,10 +139,12 @@ def _access_token() -> str | None:
 
 
 def send_mail(subject: str, body: str, recipients: list[str],
-              attachments: list[tuple[str, bytes, str]] | None = None) -> bool:
+              attachments: list[tuple[str, bytes, str]] | None = None,
+              html: str | None = None) -> bool:
     """Returns True if Gmail accepted the message. Never raises: a failed
     alert must not take down an otherwise working pipeline.
-    attachments: (file name, bytes, MIME type "maintype/subtype") each."""
+    attachments: (file name, bytes, MIME type "maintype/subtype") each.
+    html: the same message as HTML; mail clients show it and keep `body` as the plain-text fallback."""
     sender = os.environ.get("GMAIL_SENDER", "birbal@thebakersdozen.in")
     if not recipients:
         return False
@@ -156,6 +158,8 @@ def send_mail(subject: str, body: str, recipients: list[str],
         msg["From"] = sender
         msg["Subject"] = subject
         msg.set_content(body)
+        if html:
+            msg.add_alternative(html, subtype="html")
         for name, data, mime in attachments or ():
             maintype, _, subtype = mime.partition("/")
             msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
