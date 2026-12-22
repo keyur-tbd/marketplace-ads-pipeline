@@ -37,7 +37,7 @@ import os
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from . import dbadmin, dedupe, drive, schema
 from .readers import WrongShape, date_from_filename, read_file
@@ -242,6 +242,61 @@ def _within_since(meta: dict, since: Optional[str]) -> bool:
     return iso[:7] >= since
 
 
+def pending_files(files: List[dict], done: Dict[str, str]) -> Tuple[List[dict], List[dict]]:
+    """(never loaded, edited in Drive since we loaded them), given the load ledger."""
+    return ([f for f in files if f["id"] not in done],
+            [f for f in files if f["id"] in done and _edited_since(f, done[f["id"]])])
+
+
+def cmd_changes(keys: Optional[List[str]]) -> int:
+    """Is there anything to load? Compares the Drive index with the load ledger, using
+    the same test --run does, and tells the workflow through GITHUB_OUTPUT (changed=true
+    or false) so that a run with nothing new stops here.
+
+    A quiet run still logs one success row per source: Birbal's pipeline page reads each
+    feed's last run from workflow_logs, and without them every feed would look stalled.
+    An unreadable ledger reads as "everything is new", so the sync runs rather than skips.
+    """
+    started = datetime.now(timezone.utc)
+    sink = SupabaseSink()
+    missing = sink.missing_config()
+    if missing:
+        print("Supabase not configured: " + ", ".join(missing), file=sys.stderr)
+        return 1
+    index = drive.load_index()
+    ledger: Dict[str, Dict[str, str]] = {}
+    lines: List[str] = []
+    seen: Dict[str, int] = {}
+    for s in select_sources(keys):
+        files = drive.files_for(s, index)
+        seen[s.key] = len(files)
+        if s.table not in ledger:
+            ledger[s.table] = sink.completed_file_ids(s.table)
+        new, edited = pending_files(files, ledger[s.table])
+        lines += [f"{s.key}: new file {f['name']}" for f in new]
+        lines += [f"{s.key}: edited file {f['name']}" for f in edited]
+
+    if lines:
+        message = f"{len(lines)} new or edited file(s) to load"
+    else:
+        message = "Nothing new to append: no sales or ads file was added or edited in Drive since the last load"
+        sink.log_nothing_new(seen, "drive_to_supabase", started, datetime.now(timezone.utc))
+    print(message)
+    for line in lines[:50]:
+        print("  " + line)
+    if len(lines) > 50:
+        print(f"  ... and {len(lines) - 50} more")
+
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"changed={'true' if lines else 'false'}\n")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write(f"**{message}**\n\n" + "".join(f"- {x}\n" for x in lines[:50]))
+        print(f"::notice title=Marketplace sync::{message}")
+    return 0
+
+
 def run_source(s: Source, sink: Optional[SupabaseSink], svc, index: dict,
                types_by_table: Dict[str, Dict[str, str]],
                dry_run: bool, limit: Optional[int], since: Optional[str],
@@ -266,9 +321,9 @@ def run_source(s: Source, sink: Optional[SupabaseSink], svc, index: dict,
         else:
             done = sink.completed_file_ids(s.table)
             before = len(files)
-            edited = [f for f in files if f["id"] in done and _edited_since(f, done[f["id"]])]
+            new, edited = pending_files(files, done)
             edited_ids = {f["id"] for f in edited}
-            files = [f for f in files if f["id"] not in done] + edited
+            files = new + edited
             skipped = before - len(files)
             if skipped:
                 logger.info("[%s] resuming: %d file(s) already complete",
@@ -561,6 +616,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                    help="emit schema.sql from the discovered columns")
     p.add_argument("--check", action="store_true",
                    help="verify Supabase credentials, tables and Drive access")
+    p.add_argument("--changes", action="store_true",
+                   help="say whether Drive holds anything new or edited to load")
     p.add_argument("--run", action="store_true")
     p.add_argument("--dry-run", action="store_true",
                    help="parse everything and report, but write nothing")
@@ -614,6 +671,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_print_schema()
     if args.check:
         return cmd_check()
+    if args.changes:
+        return cmd_changes(args.source)
     if args.run:
         # Shared disk guard. Only on the WRITE path: --sizes and --check must
         # stay usable when the volume is full, since those are what you run to

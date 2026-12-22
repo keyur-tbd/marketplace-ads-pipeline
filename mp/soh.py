@@ -437,7 +437,7 @@ def _finish(cur, live_ids: List[str]) -> Dict[str, int]:
     return out
 
 
-def run(write: bool, force: bool) -> int:
+def run(write: bool, force: bool, finish: bool = False) -> int:
     svc = build_service()
     files = sorted(list_files(svc), key=lambda f: f["modifiedTime"])
     logger.info("Drive: %d files under Platform Wise SOH Data", len(files))
@@ -448,6 +448,14 @@ def run(write: bool, force: bool) -> int:
         cur.execute("set statement_timeout = '600000'")
         cur.execute("select drive_file_id, modified_time from public.mp_soh_files")
         seen = dict(cur.fetchall())
+        # Nothing added, edited or removed: leave the tables alone. --finish still runs the
+        # last step, because new sell-out rows can name a Zepto product the stock lacks a code for.
+        edited = [f for f in files if seen.get(f["id"]) is None or seen[f["id"]] < _ts(f["modifiedTime"])]
+        gone = set(seen) - {f["id"] for f in files}
+        if not (edited or gone or force or finish):
+            logger.info("Nothing new to append: no stock file was added, edited or removed")
+            conn.close()
+            return 0
     failures = 0
     for f in files:
         mtime = _ts(f["modifiedTime"])
@@ -493,9 +501,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     mode.add_argument("--check", action="store_true", help="read and parse, write nothing")
     mode.add_argument("--run", action="store_true", help="load files that are new or edited")
     ap.add_argument("--force", action="store_true", help="re-read every file")
+    ap.add_argument("--finish", action="store_true",
+                    help="run the closing step even when no stock file changed")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    return 1 if run(write=a.run, force=a.force) else 0
+    return 1 if run(write=a.run, force=a.force, finish=a.finish) else 0
 
 
 if __name__ == "__main__":

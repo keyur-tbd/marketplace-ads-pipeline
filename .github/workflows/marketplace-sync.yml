@@ -12,13 +12,14 @@ name: Market Place Data -> Supabase
 
 on:
   # STARTED BY THE DATABASE, not by this schedule: Supabase pg_cron job mp-sync-dispatch
-  # (pg_cron_mp_sync_dispatch.sql) POSTs a workflow_dispatch every 4 hours -- 03:00, 07:00,
-  # 11:00, 15:00, 19:00, 23:00 IST -- and the 15:00 one asks for the data-gaps mail.
+  # (pg_cron_mp_sync_dispatch.sql) POSTs a workflow_dispatch every 4 hours -- 04:30, 08:30,
+  # 12:30, 16:30, 20:30, 00:30 IST -- and the 16:30 one asks for the data-gaps mail.
   # GitHub honoured the old "30 5,9,12 UTC" schedule 4-6 hours late (first run of the day
   # 15:13-16:59 IST over 24-28 Oct 2026), so yesterday's sell-out reached mp_sales only after
   # Birbal's 13:30 IST sales-facts refresh and the boards ran two days behind. A dispatch
   # starts in seconds. Each run loads only files the ledger has not seen -- or that were
-  # edited in Drive since we loaded them -- so a run costs a few minutes.
+  # edited in Drive since we loaded them. When there are none it stops after the check and says
+  # "Nothing new to append" on the run page (owner, 2026-12-22).
   schedule:
     # One fallback a day (18:00 IST, lands whenever GitHub gets to it) so the sync never
     # stops altogether if the dispatch token expires (http_status 401/403/404 in
@@ -68,12 +69,6 @@ jobs:
           printf '%s' "$GOOGLE_TOKEN_JSON" > token.json
           python -c "import json;json.load(open('token.json'));print('token.json parsed OK')"
 
-      - name: Check connectivity
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python -m mp.pipeline --check
-
       - name: Refresh the Drive index
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -82,7 +77,26 @@ jobs:
         # it is rebuilt each run (~460 API calls, about two minutes).
         run: python -m mp.pipeline --refresh-index
 
+      - name: Anything new to load?
+        id: changes
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        # Drive index against the load ledger: a file never loaded, or edited since, means yes.
+        run: |
+          ARGS=""
+          for s in ${{ github.event.inputs.sources }}; do ARGS="$ARGS --source $s"; done
+          python -m mp.pipeline --changes $ARGS
+
+      - name: Check connectivity
+        if: steps.changes.outputs.changed == 'true' || github.event.inputs.dry_run == 'true'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python -m mp.pipeline --check
+
       - name: Sync
+        if: steps.changes.outputs.changed == 'true' || github.event.inputs.dry_run == 'true'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -123,11 +137,12 @@ jobs:
           PGDATABASE: ${{ secrets.PGDATABASE }}
           PGUSER: ${{ secrets.PGUSER }}
           PGPASSWORD: ${{ secrets.PGPASSWORD }}
-        run: python -m mp.soh --run
+        # --finish when sell-out was loaded: new rows there can supply a missing Zepto code.
+        run: python -m mp.soh --run ${{ steps.changes.outputs.changed == 'true' && '--finish' || '' }}
 
-      - name: Email the data gaps (the 15:00 IST dispatch, or on request)
+      - name: Email the data gaps (the 16:30 IST dispatch, or on request)
         # After the sync, so the mail describes what Supabase holds NOW. pg_cron passes
-        # send_gaps_mail=true on its 15:00 IST dispatch only; the fallback schedule never mails.
+        # send_gaps_mail=true on its 16:30 IST dispatch only; the fallback schedule never mails.
         if: always() && github.event.inputs.send_gaps_mail == 'true'
         env:
           PGHOST: ${{ secrets.PGHOST }}
@@ -142,7 +157,7 @@ jobs:
           GAPS_MAIL_TO: harshil@thebakersdozen.in
         run: python -m mp.gaps_report --send
 
-      - name: Email unmapped sell-out products (Mondays, with the 15:00 IST dispatch)
+      - name: Email unmapped sell-out products (Mondays, with the 16:30 IST dispatch)
         # New platform listings Birbal cannot value until warehouse.platform_sku_map names their
         # ERP item; a suggested item and the SQL to map it come with each. Runs daily with the
         # gaps mail, but --weekly sends on Mondays only, and only when something is unmapped.
@@ -161,7 +176,7 @@ jobs:
         run: python -m mp.unmapped_report --send --weekly
 
       - name: Report table sizes
-        if: always()
+        if: always() && steps.changes.outputs.changed != 'false'
         env:
           PGHOST: ${{ secrets.PGHOST }}
           PGPORT: ${{ secrets.PGPORT }}

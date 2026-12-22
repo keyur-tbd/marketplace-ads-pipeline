@@ -9,9 +9,10 @@
 -- showed sell-out two days behind. A workflow_dispatch starts in seconds. Keyur, 2026-10-29: "Dispatch the
 -- marketplace sync from pg_cron via pg_net every 4 hours".
 --
--- WHEN (IST): 03:00, 07:00, 11:00, 15:00, 19:00, 23:00 -- every 4 hours, anchored so that the 11:00 run follows the
--- morning upload and lands (7-15 min, ~45 min when a month of files is new) before the 13:30 facts refresh. The
--- 15:00 IST tick also asks the workflow to send the data-gaps mail (input send_gaps_mail), which the workflow's own
+-- WHEN (IST): 04:30, 08:30, 12:30, 16:30, 20:30, 00:30 -- every 4 hours from 04:30 (owner, 2026-12-22; it was 03:00,
+-- 07:00, 11:00 ... before). The 12:30 run follows the ~10:00 upload and normally lands (7-18 min) before the 13:30
+-- facts refresh; one that takes over an hour misses it. A run that finds nothing new stops after its check. The
+-- 16:30 IST tick also asks the workflow to send the data-gaps mail (input send_gaps_mail), which the workflow's own
 -- 09:30 UTC schedule used to decide. No busy guard is needed: the workflow's concurrency group (marketplace-sync)
 -- queues a second run behind a running one instead of overlapping it.
 --
@@ -44,10 +45,10 @@ revoke all on public.mp_sync_dispatch_log from anon, authenticated;
 comment on table public.mp_sync_dispatch_log is
   'One row per pg_cron tick of mp-sync-dispatch (pg_cron_mp_sync_dispatch.sql): the GitHub workflow_dispatch request for '
   'marketplace-sync.yml, or why it was skipped. http_status 204 = GitHub accepted it; 401/403 = the vault token is wrong '
-  'or expired; 404 = the token''s repository list does not include marketplace-ads-pipeline. send_gaps_mail = the 15:00 '
+  'or expired; 404 = the token''s repository list does not include marketplace-ads-pipeline. send_gaps_mail = the 16:30 '
   'IST tick, which also sends the data-gaps mail.';
 
--- p_send_gaps_mail: null = decide by the clock (true only at 15:00 IST); pass false for a test fire.
+-- p_send_gaps_mail: null = decide by the clock (true only in the 16:00 hour IST, i.e. the 16:30 tick); pass false for a test fire.
 create or replace function public.mp_sync_dispatch(p_send_gaps_mail boolean default null)
   returns jsonb
   language plpgsql
@@ -66,7 +67,7 @@ begin
     from net._http_response r
    where r.id = l.net_request_id and l.http_status is null;
 
-  v_mail := coalesce(p_send_gaps_mail, extract(hour from (now() at time zone 'Asia/Kolkata')) = 15);
+  v_mail := coalesce(p_send_gaps_mail, extract(hour from (now() at time zone 'Asia/Kolkata')) = 16);
 
   select ds.decrypted_secret into v_token from vault.decrypted_secrets ds where ds.name = 'github_bc_sync_dispatch';
   if v_token is null then
@@ -92,7 +93,7 @@ end
 $function$;
 revoke execute on function public.mp_sync_dispatch(boolean) from public, anon, authenticated;
 
-select cron.unschedule(jobname) from cron.job where jobname = 'mp-sync-dispatch';
--- pg_cron's clock is GMT: 01:30 = 07:00 IST, 05:30 = 11:00, 09:30 = 15:00, 13:30 = 19:00, 17:30 = 23:00, 21:30 = 03:00
-select cron.schedule('mp-sync-dispatch', '30 1,5,9,13,17,21 * * *',
+-- pg_cron's clock is GMT: 03:00 = 08:30 IST, 07:00 = 12:30, 11:00 = 16:30, 15:00 = 20:30, 19:00 = 00:30, 23:00 = 04:30
+-- cron.schedule on an existing name updates that job in place (same jobid).
+select cron.schedule('mp-sync-dispatch', '0 3,7,11,15,19,23 * * *',
   $$select public.mp_sync_dispatch()$$);
