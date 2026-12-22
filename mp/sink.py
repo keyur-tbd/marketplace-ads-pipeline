@@ -420,6 +420,22 @@ class SupabaseSink:
             logger.error("[SUPABASE] delete %s from %s failed: %s",
                          source_file, table, exc)
 
+    def log_nothing_new(self, files_seen: Dict[str, int], workflow: str,
+                        started: datetime, ended: datetime) -> None:
+        """One success row per source for a run that found nothing to load."""
+        records = [{
+            "source": source, "workflow": workflow,
+            "started_at": started.isoformat(), "ended_at": ended.isoformat(),
+            "duration_seconds": (ended - started).total_seconds(),
+            "status": "success", "files_seen": n, "files_loaded": 0,
+            "files_skipped": n, "rows_written": 0,
+            "details": {"note": "nothing new to append"},
+        } for source, n in files_seen.items()]
+        try:
+            self.client.table(self.log_table).insert(records).execute()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[SUPABASE] could not write %s: %s", self.log_table, exc)
+
     def log_run(self, source: str, workflow: str, started: datetime,
                 ended: datetime, stats: Dict[str, Any]) -> None:
         record = {

@@ -17,7 +17,7 @@ name and the names other platforms' already-mapped listings of it carry.
     python -m mp.unmapped_report            # print it
     python -m mp.unmapped_report --xlsx x.xlsx   # print it and write the Excel
     python -m mp.unmapped_report --send     # mail it (UNMAPPED_MAIL_TO, comma separated)
-    python -m mp.unmapped_report --send --weekly   # mail only on Mondays (IST); the 15:00 sync runs this daily
+    python -m mp.unmapped_report --send --weekly   # mail only on Mondays (IST); the 16:30 sync runs this daily
 """
 from __future__ import annotations
 
@@ -319,7 +319,7 @@ def mail_html(rows: List[dict], today, units: float, gmv: float) -> str:
                    f'<td style="{td}">{sug}</td>'
                    "</tr>")
     out += ["</table>",
-            '<p style="color:#777;font-size:12px;margin-top:14px;">Birbal, weekly, after the Monday 3 PM marketplace sync.</p>',
+            '<p style="color:#777;font-size:12px;margin-top:14px;">Birbal, weekly, after the Monday 4:30 PM marketplace sync.</p>',
             "</div>"]
     return "\n".join(out)
 
@@ -382,7 +382,7 @@ def build() -> Tuple[str, str, int, bytes, str]:
         })
     xlsx = workbook(sheet_rows, items, today)
     subject = f"Birbal unmapped products {today:%d %b}: {len(unmapped)} code(s), {units:,.0f} units"
-    body = "\n".join(lines + ["", "-- Birbal (weekly, after the Monday 3 PM marketplace sync)"])
+    body = "\n".join(lines + ["", "-- Birbal (weekly, after the Monday 4:30 PM marketplace sync)"])
     return subject, body, len(unmapped), xlsx, mail_html(sheet_rows, today, units, gmv)
 
 

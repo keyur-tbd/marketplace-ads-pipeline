@@ -316,8 +316,10 @@ Zepto is ~60% of the total on its own (~5M rows from 1,073 daily workbooks).
 `.github/workflows/marketplace-sync.yml` runs the sync every 4 hours and on
 demand. Since 2026-10-29 it is **started by the database's clock, not GitHub's**:
 Supabase pg_cron job `mp-sync-dispatch` (`pg_cron_mp_sync_dispatch.sql`, applied
-by hand as postgres) POSTs a `workflow_dispatch` through pg_net at 03:00, 07:00,
-11:00, 15:00, 19:00 and 23:00 IST, and the 15:00 one asks for the data-gaps mail.
+by hand as postgres) POSTs a `workflow_dispatch` through pg_net at 04:30, 08:30,
+12:30, 16:30, 20:30 and 00:30 IST, and the 16:30 one asks for the data-gaps mail.
+Each run first compares Drive with the load ledger (`--changes`); when no file is new
+or edited it skips the sync and says "Nothing new to append" on the run page.
 GitHub honoured the workflow's own three-a-day schedule 4-6 hours late, so
 yesterday's sell-out files (uploaded ~10:00 IST) reached `mp_sales` after Birbal's
 13:30 IST sales-facts refresh and the boards ran two days behind. One GitHub

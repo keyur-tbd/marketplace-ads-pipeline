@@ -247,7 +247,7 @@ def build() -> tuple[str, str]:
             "An ads or sales export normally lands 2-3 days after the day it describes; 'LATE' is beyond that.",
             ""]
     subject = f"Birbal data gaps {today:%d %b}: " + (f"{total} to look at" if total else "all clear")
-    return subject, "\n".join(head + parts + ["-- Birbal (sent after the 3 PM marketplace sync)"])
+    return subject, "\n".join(head + parts + ["-- Birbal (sent after the 4:30 PM marketplace sync)"])
 
 
 def main() -> int:
