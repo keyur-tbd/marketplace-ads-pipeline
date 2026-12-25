@@ -40,6 +40,7 @@ Rule 3, same delivery (ads tables, automatic):
   the same line with the same spend / impressions / clicks / views in two files is one
   delivery, whatever else differs -- matured attribution (more GMV for the same day in a
   later export) or a value the old loader kept in raw_data. The newest file's copy stays.
+  Settings labels (LABEL_COLS) are ignored: one export carries them, the next may not.
   This is what finished Instamart's August: rule 1 took it to Rs 113.6 L, rule 3 to 89.3 L.
 
 Everything deleted is written to mp_dedupe_log first -- the full row for rule 2, whose
@@ -80,6 +81,12 @@ SUPERSEDE_TABLES = frozenset({
     "amz_sp_placement_report", "amz_sp_advertised_product", "amz_sp_search_term_report",
     "amz_search_term_impression",
 })
+
+#: Text columns rule 3 leaves out of the line: settings an export may or may not carry,
+#: not what the row is about. Instamart's Nov-26-1.csv (1 Dec) had bidding_type and its
+#: re-upload Nov-26-2.csv did not, so its rows never matched and the month was
+#: counted twice.
+LABEL_COLS = frozenset({"bidding_type"})
 
 #: Share of a window's rows whose line is unique within their file, below which rule 2
 #: refuses to run: the line columns do not identify a row there.
@@ -143,6 +150,12 @@ def _line(cur, table: str, alias: str = "t") -> str:
 _DELIVERY = re.compile(r"^(?!.*(per_|_per|cpc|ctr|roas|rate|share|last_year|avg|average|ecpm|ecpc|cpm"
                        r"|percent|pct|_roi|rank|cvr|missed)).*(impression|click|spend|budget_burnt"
                        r"|budget_consumed|^cost$|_cost$|views)")
+
+
+def _delivery_key(cur, table: str, delivery: Sequence[str], alias: str = "t") -> str:
+    """Rule 3's key: the line without LABEL_COLS, plus what it delivered."""
+    line = [c for c in _line_cols(cur, table, alias) if c.split(".", 1)[1] not in LABEL_COLS]
+    return "md5(concat_ws('|', " + ", ".join(line + [f"{alias}.{c}" for c in delivery]) + "))"
 
 
 def _delivery(cur, table: str) -> List[str]:
@@ -297,7 +310,7 @@ def dedupe(cur, table: str, since: Optional[str], until: Optional[str],
     delivery = _delivery(cur, table) if table in ads else []
     if delivery:
         active = " or ".join(f"coalesce(t.{c}, 0) <> 0" for c in delivery)
-        key = "md5(concat_ws('|', " + ", ".join(_line_cols(cur, table) + [f"t.{c}" for c in delivery]) + "))"
+        key = _delivery_key(cur, table, delivery)
         focus = "where (d, k) in (select d, k from c where f = %s)" if only_file else ""
         cur.execute(f"""
             create temp table _dd as
