@@ -14,6 +14,10 @@ mapping and rebuilds the board from each code's first sale. The suggestion is a 
 names: the candidates are the items invoiced in the last 120 days, scored against the item's
 name and the names other platforms' already-mapped listings of it carry.
 
+Since 2026-12-30 the same mail and Excel also list what is missing from Birbal's masters: COGS,
+MRP, category, city and T1/T2 (mp/master_gaps.py), one sheet each after "Map these". It is
+mailed when any of them, or the product mapping, has a gap.
+
     python -m mp.unmapped_report            # print it
     python -m mp.unmapped_report --xlsx x.xlsx   # print it and write the Excel
     python -m mp.unmapped_report --send     # mail it (UNMAPPED_MAIL_TO, comma separated)
@@ -31,7 +35,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Set, Tuple
 
-from . import dbadmin
+from . import dbadmin, master_gaps
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from etl_alerts import send_mail  # noqa: E402
@@ -75,6 +79,11 @@ STOP = {
 
 #: Word weights (rarer = stronger), set by suggest_pool(); 1.0 for a word it has not seen.
 IDF: Dict[str, float] = {}
+
+#: Item -> MRP per unit on our invoices, set by gather(). It tells two packs of one product apart (Protein
+#: Chips Rs 40 and 22g Rs 25) when the listing's name does not. Only platforms whose GMV is units x MRP.
+MRP: Dict[str, float] = {}
+MRP_PLATFORMS = {"Blinkit", "Instamart", "Zepto", "Big Basket"}
 
 
 def tokens(text: str) -> Set[str]:
@@ -135,12 +144,17 @@ def gather(cur) -> Tuple[List[tuple], Dict[str, Tuple[str, float]], Dict[str, Se
     # candidate items: what we invoiced lately, by its board name, with the last 45 days' units -- the
     # tie-break between an active code and a dormant one of the same name (TG/0037 vs FG/0060, plum cake)
     cur.execute("""
-        select item_no, max(product_name), coalesce(sum(qty) filter (where sale_date >= current_date - 45), 0)
+        select item_no, max(product_name), coalesce(sum(qty) filter (where sale_date >= current_date - 45), 0),
+               sum(mrp_billing) filter (where kind = 'invoice' and qty > 0)
+                 / nullif(sum(qty) filter (where kind = 'invoice' and qty > 0), 0)
           from warehouse.sales_daily
          where stream = 'primary' and sale_date >= current_date - 120 and item_no like any (array['FG/%%', 'TG/%%'])
          group by 1
         having sum(qty) > 0""")
-    names = {item: (name or item, float(recent or 0)) for item, name, recent in cur.fetchall()}
+    found = cur.fetchall()
+    names = {item: (name or item, float(recent or 0)) for item, name, recent, _ in found}
+    MRP.clear()
+    MRP.update({item: float(mrp) for item, _, _, mrp in found if mrp})
     # the names other platforms' mapped listings of each item carry
     cur.execute("""
         select map.erp_item_no, m.sku_name
@@ -170,7 +184,8 @@ def name_lines(text: str, width: int) -> int:
     return max(1, -(-len(text or "") // max(1, width - 2)))
 
 
-def workbook(rows: List[dict], items: List[Tuple[str, str]], today) -> bytes:
+def workbook(rows: List[dict], items: List[Tuple[str, str]], today, sections: List[dict] = (),
+             options: Dict[str, List[str]] = None) -> bytes:
     """The Excel to map with: 'Map these' (ERP item = dropdown) and a hidden 'Items' list.
 
     Birbal finds the sheet by its name and the columns by their headings, so the rows above the
@@ -274,19 +289,29 @@ def workbook(rows: List[dict], items: List[Tuple[str, str]], today) -> bytes:
         ws.add_data_validation(dv)
         letter = get_column_letter(pick_col)
         dv.add(f"{letter}{head + 1}:{letter}{head + len(rows)}")
+    master_gaps.add_sheets(wb, sections, options or {})
+    if not rows and len(wb.sheetnames) > 2:   # nothing to map: open on the first gap instead
+        ws.sheet_state = "hidden"
+        wb.active = 2
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 
-def mail_html(rows: List[dict], today, units: float, gmv: float) -> str:
+def mail_html(rows: List[dict], today, units: float, gmv: float, sections: List[dict] = ()) -> str:
     """The mail as a table: the plain-text body stays as the fallback."""
     from html import escape as e
     td = "padding:7px 10px;border-bottom:1px solid #e3e6ea;vertical-align:top;font-size:13px;"
     th = "padding:7px 10px;text-align:left;background:#1F3A5F;color:#fff;font-size:12px;"
     tone = {"likely": "#1a7f3c", "possible": "#a15c00", "no good match": "#777"}
+    foot = ['<p style="color:#777;font-size:12px;margin-top:14px;">Birbal, weekly, after the Monday 4:30 PM marketplace sync.</p>',
+            "</div>"]
     out = ['<div style="font-family:Segoe UI,Arial,sans-serif;color:#1c1c1c;max-width:860px;font-size:14px;line-height:1.5;">',
-           f'<h2 style="font-size:18px;margin:0 0 6px;">Products to map on Birbal, {today:%d %b %Y}</h2>',
+           f'<h2 style="font-size:18px;margin:0 0 6px;">Birbal product mapping, {today:%d %b %Y}</h2>',
+           f'<p style="margin:0 0 14px;">{summary(len(rows), sections)}. Sales of the last {WINDOW_DAYS} days.</p>']
+    if not rows:
+        return "\n".join(out + [master_gaps.html(sections)] + foot)
+    out += ['<h3 style="font-size:16px;margin:0 0 4px;color:#1F3A5F;">Products to map</h3>',
            f'<p style="margin:0 0 14px;"><b>{len(rows)}</b> platform product code(s), <b>{units:,.0f}</b> units sold in the last '
            f'{WINDOW_DAYS} days' + (f', Rs {gmv / 1e5:,.2f} L at the platforms\' own GMV' if gmv else '')
            + ', have no ERP item. Until they are mapped the Secondary Sales board shows them as "(unmapped)" with no MRP billing.</p>',
@@ -318,17 +343,27 @@ def mail_html(rows: List[dict], today, units: float, gmv: float) -> str:
                    f'<td style="{td}white-space:nowrap;">{sold}</td>'
                    f'<td style="{td}">{sug}</td>'
                    "</tr>")
-    out += ["</table>",
-            '<p style="color:#777;font-size:12px;margin-top:14px;">Birbal, weekly, after the Monday 4:30 PM marketplace sync.</p>',
-            "</div>"]
+    out += ["</table>", master_gaps.html(sections)] + foot
     return "\n".join(out)
 
 
-def suggest(sku_name: str, names: Dict[str, Tuple[str, float]], listing_words: Dict[str, Set[str]]) -> Tuple[str, float]:
+def summary(unmapped: int, sections: List[dict]) -> str:
+    """'1 product to map, 3 COGS missing, ...': every check by name, so a clean one reads as checked."""
+    parts = [f"{unmapped} product{'' if unmapped == 1 else 's'} to map"]
+    for s in sections:
+        parts.append(f"{s['title']}: " + ("not checked" if s["error"] else str(len(s["rows"]))))
+    return ", ".join(parts)
+
+
+def suggest(sku_name: str, names: Dict[str, Tuple[str, float]], listing_words: Dict[str, Set[str]],
+            price: float = None) -> Tuple[str, float]:
+    """price: the listing's MRP per unit, where the platform reports it; an item with another MRP scores half."""
     words = tokens(sku_name)
     best, best_key = "", (0.0, 0.0)
     for item, (name, recent) in names.items():
         s = max(score(words, tokens(name)), score(words, listing_words.get(item, set())))
+        if price and MRP.get(item) and abs(MRP[item] / price - 1) > 0.15:
+            s *= 0.5
         if (round(s, 3), recent) > best_key:
             best, best_key = item, (round(s, 3), recent)
     return best, best_key[0]
@@ -342,12 +377,23 @@ def build() -> Tuple[str, str, int, bytes, str]:
         cur.execute("set statement_timeout = '240s'")
         unmapped, names, listing_words, items = gather(cur)
         suggest_pool(names, listing_words)
+        conn.commit()
+        sections = master_gaps.gather(conn, WINDOW_DAYS)
+        options = master_gaps.lists(conn)
     finally:
         conn.close()
 
     lines = [f"Sell-out products with no ERP item, sold in the last {WINDOW_DAYS} days ({today:%d %b %Y}); units are those days' sales", ""]
+    gaps = master_gaps.total(sections)
+    subject = f"Birbal product mapping {today:%d %b}: {len(unmapped)} to map, {gaps} other gap{'' if gaps == 1 else 's'}"
+    failed = sum(1 for s in sections if s["error"])
+    if failed:
+        subject += f", {failed} check{'' if failed == 1 else 's'} failed"
+    foot = ["", "-- Birbal (weekly, after the Monday 4:30 PM marketplace sync)"]
     if not unmapped:
-        return f"Birbal unmapped products {today:%d %b}: none", "\n".join(lines + ["Every product sold is mapped."]), 0, b"", ""
+        body = "\n".join(lines + ["Every product sold is mapped."] + master_gaps.text(sections) + foot)
+        xlsx = workbook([], items, today, sections, options) if gaps else b""
+        return subject, body, gaps + failed, xlsx, mail_html([], today, 0, 0, sections)
 
     units = sum(float(r[3] or 0) for r in unmapped)
     gmv = sum(float(r[4] or 0) for r in unmapped)
@@ -365,7 +411,8 @@ def build() -> Tuple[str, str, int, bytes, str]:
     ]
     sheet_rows = []
     for platform, code, sku_name, qty, pgmv, first, last in unmapped:
-        item, conf = suggest(sku_name or "", names, listing_words)
+        price = float(pgmv) / float(qty) if pgmv and platform in MRP_PLATFORMS else None
+        item, conf = suggest(sku_name or "", names, listing_words, price)
         tag = "likely" if conf >= 0.5 else ("possible" if conf >= 0.25 else "no good match")
         suggested = item if item and conf >= 0.25 else ""
         label = item_label(suggested, open_items[suggested]) if suggested in open_items else ""
@@ -380,10 +427,9 @@ def build() -> Tuple[str, str, int, bytes, str]:
             "suggestion": (f"{item} {names[item][0]}" if suggested else ""), "how_sure": tag,
             "pick": label if tag == "likely" else "",
         })
-    xlsx = workbook(sheet_rows, items, today)
-    subject = f"Birbal unmapped products {today:%d %b}: {len(unmapped)} code(s), {units:,.0f} units"
-    body = "\n".join(lines + ["", "-- Birbal (weekly, after the Monday 4:30 PM marketplace sync)"])
-    return subject, body, len(unmapped), xlsx, mail_html(sheet_rows, today, units, gmv)
+    xlsx = workbook(sheet_rows, items, today, sections, options)
+    body = "\n".join(lines + master_gaps.text(sections) + foot)
+    return subject, body, len(unmapped) + gaps + failed, xlsx, mail_html(sheet_rows, today, units, gmv, sections)
 
 
 def main() -> int:
@@ -391,6 +437,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--send", action="store_true")
     ap.add_argument("--weekly", action="store_true", help="send only on Mondays (IST)")
+    ap.add_argument("--also", default="", help="with --weekly: extra dates to send on, YYYY-MM-DD, comma separated")
     ap.add_argument("--xlsx", help="also write the Excel here (to look at it)")
     ap.add_argument("--html", help="also write the mail's HTML body here (to look at it)")
     args = ap.parse_args()
@@ -407,14 +454,16 @@ def main() -> int:
         print("Mail HTML written to " + args.html)
     if not args.send:
         return 0
-    if args.weekly and datetime.now(IST).weekday() != 0:
+    now = datetime.now(IST)
+    extra = [d.strip() for d in args.also.split(",")]
+    if args.weekly and now.weekday() != 0 and now.date().isoformat() not in extra:
         print("not Monday: not mailed")
         return 0
     if not n:
-        print("nothing unmapped: not mailed")
+        print("nothing missing: not mailed")
         return 0
     to = [x.strip() for x in os.environ.get("UNMAPPED_MAIL_TO", "").split(",") if x.strip()]
-    ok = send_mail(subject, body, to, [(f"Unmapped products {datetime.now(IST):%d %b %Y}.xlsx", xlsx, XLSX_MIME)], html=html)
+    ok = send_mail(subject, body, to, [(f"Birbal product mapping {datetime.now(IST):%d %b %Y}.xlsx", xlsx, XLSX_MIME)] if xlsx else None, html=html)
     print("mailed to " + ", ".join(to) if ok else "NOT mailed (no recipients or no Gmail credentials)")
     return 0
 
