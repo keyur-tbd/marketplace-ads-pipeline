@@ -24,7 +24,7 @@ import logging
 import math
 import os
 import re
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import pandas as pd
 
@@ -479,6 +479,32 @@ def read_excel(path: str, source: Source) -> Iterator[List[Dict[str, Any]]]:
         yield batch
 
 
+def realign_instamart(columns: List[str], record: Sequence[Any], name: str = "") -> List[Any]:
+    """Put an Instamart ads row back under its own header.
+
+    The May 2026 exports name 37 columns, but their rows leave out the cell for
+    BRANDED_SEARCHES_CLICKS (29-31 May), and for BID_BOOSTER_PERC as well (1-28 May).
+    Every later value then sits one or two columns to the left, with blanks at the end:
+    spend read as budget, ROI as sales, sales as orders. TOTAL_CTR is always written
+    with a percent sign, so the first percent after BRAND_NAME says how far a row slipped.
+    Any other slip raises: better no file than wrong figures.
+    """
+    cells = list(record)
+    ctr, start = columns.index("total_ctr"), columns.index("brand_name") + 1
+    first = next((i for i in range(start, min(ctr + 1, len(cells)))
+                  if isinstance(cells[i], str) and cells[i].strip().endswith("%")), None)
+    if first is None or first == ctr:
+        return cells
+    gaps = {1: ["branded_searches_clicks"],
+            2: ["bid_booster_perc", "branded_searches_clicks"]}.get(ctr - first)
+    if gaps is None or any(clean_value(v) is not None for v in cells[len(cells) - len(gaps):]):
+        raise WrongShape(f"{name}: a row has TOTAL_CTR in column {first + 1}, "
+                         f"expected {ctr + 1}, and not in a way we know how to repair")
+    for gap in gaps:                     # left to right, so each index is already final
+        cells.insert(columns.index(gap), None)
+    return cells[:len(columns)]
+
+
 def read_csv(path: str, source: Source) -> Iterator[List[Dict[str, Any]]]:
     if source.header_row is not None:
         skip = source.header_row
@@ -506,6 +532,13 @@ def read_csv(path: str, source: Source) -> Iterator[List[Dict[str, Any]]]:
     for chunk in reader:
         if columns is None:
             columns = normalize_columns(list(chunk.columns))
+        if (source.table == "instamart_ads_performance"
+                and {"brand_name", "bid_booster_perc", "branded_searches_clicks",
+                     "total_ctr"} <= set(columns)):
+            chunk = pd.DataFrame(
+                [realign_instamart(columns, r, os.path.basename(path))
+                 for r in chunk.itertuples(index=False, name=None)],
+                columns=chunk.columns, dtype=object)
         rows = list(_frame_to_rows(chunk, columns))
         if rows:
             yield rows
