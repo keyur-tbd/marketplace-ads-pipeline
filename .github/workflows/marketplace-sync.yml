@@ -157,10 +157,12 @@ jobs:
           GAPS_MAIL_TO: harshil@thebakersdozen.in
         run: python -m mp.gaps_report --send
 
-      - name: Email unmapped sell-out products (Mondays, with the 16:30 IST dispatch)
+      - name: Email product mapping and master gaps (Mondays, with the 16:30 IST dispatch)
         # New platform listings Birbal cannot value until warehouse.platform_sku_map names their
         # ERP item; a suggested item and the SQL to map it come with each. Runs daily with the
-        # gaps mail, but --weekly sends on Mondays only, and only when something is unmapped.
+        # gaps mail, but --weekly sends on Mondays only, and only when something is missing. Since
+        # 2026-12-30 it also lists missing COGS, MRP, category, city and T1/T2 (mp/master_gaps.py).
+        # --also: one extra send on 31 Dec 2026 (owner); harmless after that date.
         if: always() && github.event.inputs.send_gaps_mail == 'true'
         env:
           PGHOST: ${{ secrets.PGHOST }}
@@ -173,7 +175,7 @@ jobs:
           GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
           GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
           UNMAPPED_MAIL_TO: hitesh@thebakersdozen.in,harshil@thebakersdozen.in,birbal@thebakersdozen.in
-        run: python -m mp.unmapped_report --send --weekly
+        run: python -m mp.unmapped_report --send --weekly --also 2026-12-31
 
       - name: Report table sizes
         if: always() && steps.changes.outputs.changed != 'false'
