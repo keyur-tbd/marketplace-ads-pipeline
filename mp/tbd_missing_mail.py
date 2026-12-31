@@ -30,6 +30,9 @@ p as (select t.item_no, sum(f.po_qty) as units, max(f.po_date) as last_po from w
 select m.item_no, m.product, m.erp_category, p.units, p.last_po from m left join p using (item_no) order by p.units desc nulls last, m.item_no"""
 
 
+ON_GITHUB = os.environ.get("GITHUB_ACTIONS") == "true"   # this repo and its run logs are PUBLIC: never print a mail's contents there
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     ap = argparse.ArgumentParser()
@@ -37,6 +40,9 @@ def main() -> int:
     ap.add_argument("--test-to", default="")
     ap.add_argument("--save", default="")
     args = ap.parse_args()
+    if ON_GITHUB and args.send and not os.environ.get("GMAIL_REFRESH_TOKEN"):
+        print("No Gmail login in the environment; nothing was mailed.")   # send_mail would log the whole mail instead
+        return 1
     conn = dbadmin.connect()
     try:
         data = rows(conn.cursor(), SQL)
@@ -75,7 +81,7 @@ def main() -> int:
         "The others have had no PO in the last 90 days. Many are old combos, hampers and samples, so add only the ones we still sell.", "",
         "What to do: add each product to the \"UNIQUE SKU master\" tab with its Platform, SKU code, Product Name and Category. Use the same product name as in the attached list. "
         "Birbal picks it up at the next marketplace sync.", "", "Thank you,", "Birbal"])
-    print(subject + "\n\n" + body)
+    print("The mail is ready." if ON_GITHUB else subject + "\n\n" + body)
     if not args.send:
         return 0
     to = [a.strip() for a in (args.test_to.strip() or os.environ.get("TBD_MISSING_MAIL_TO", "")).split(",") if a.strip()]

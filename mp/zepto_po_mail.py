@@ -205,6 +205,9 @@ def record(sql: str, args) -> bool:
         conn.close()
 
 
+ON_GITHUB = os.environ.get("GITHUB_ACTIONS") == "true"   # this repo and its run logs are PUBLIC: never print a mail's contents there
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     ap = argparse.ArgumentParser()
@@ -212,6 +215,9 @@ def main() -> int:
     ap.add_argument("--test-to", default="")
     ap.add_argument("--save", default="")
     args = ap.parse_args()
+    if ON_GITHUB and args.send and not os.environ.get("GMAIL_REFRESH_TOKEN"):
+        print("No Gmail login in the environment; nothing was mailed.")   # send_mail would log the whole mail instead
+        return 1
     d = read()
     if not d["pairs"] or not d["read_at"]:
         print("No Zepto POs to report; nothing was mailed.")
@@ -219,14 +225,15 @@ def main() -> int:
     subject, text, page = compose(d)
     book = workbook(d)
     name = f"Zepto POs to {day(d['pairs'][0]['to_day'])}.xlsx"
-    print(f"{subject}\n{name}, {len(book):,} bytes")
+    print("The mail is ready." if ON_GITHUB else f"{subject}\n{name}, {len(book):,} bytes")
     if args.save:
         with open(os.path.join(args.save, "zepto.xlsx"), "wb") as fh:
             fh.write(book)
         with open(os.path.join(args.save, "zepto.html"), "w", encoding="utf-8") as fh:
             fh.write("<meta charset=utf-8>" + page)
     if not args.send:
-        print(text)
+        if not ON_GITHUB:
+            print(text)
         return 0
     test_to = args.test_to.strip()
     to = [a.strip() for a in (test_to or os.environ.get("ZEPTO_PO_MAIL_TO", "")).split(",") if a.strip()]
