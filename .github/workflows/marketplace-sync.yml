@@ -140,6 +140,17 @@ jobs:
         # --finish when sell-out was loaded: new rows there can supply a missing Zepto code.
         run: python -m mp.soh --run ${{ steps.changes.outputs.changed == 'true' && '--finish' || '' }}
 
+      - name: TBD category (All Master/SKU Master -> ref_tbd_sku_category, Birbal 635)
+        # One small workbook: read only when it changed in Drive; the items are re-placed every run (a second).
+        if: always() && github.event.inputs.dry_run != 'true'
+        env:
+          PGHOST: ${{ secrets.PGHOST }}
+          PGPORT: ${{ secrets.PGPORT }}
+          PGDATABASE: ${{ secrets.PGDATABASE }}
+          PGUSER: ${{ secrets.PGUSER }}
+          PGPASSWORD: ${{ secrets.PGPASSWORD }}
+        run: python -m mp.tbd_category --run
+
       - name: Email the data gaps (the 16:30 IST dispatch, or on request)
         # After the sync, so the mail describes what Supabase holds NOW. pg_cron passes
         # send_gaps_mail=true on its 16:30 IST dispatch only; the fallback schedule never mails.
